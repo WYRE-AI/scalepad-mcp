@@ -90,6 +90,104 @@ const fieldsProp = {
   description: "Comma-separated list of fields to include in the response",
 } as const;
 
+// ---------------------------------------------------------------------------
+// Quote-building shapes (ScalePad Quoter v1 API)
+//
+// Source: https://developer.scalepad.com/reference/createquotelineitems,
+// /patchquotesectionlineitem, /createquotesections, /createcontact and
+// /updatecontact. Line-item references are ID-only objects, quantities and
+// prices are decimal strings, and the section / line-item create endpoints take
+// ARRAY bodies.
+// ---------------------------------------------------------------------------
+
+/** ID-only entity reference ({ id }) used for category, manufacturer and supplier. */
+function entityRefProp(label: string, nullable: boolean, listTool: string) {
+  return {
+    type: nullable ? ["object", "null"] : "object",
+    description:
+      `${label} reference as an object, e.g. { "id": "..." } (ID-only: a name without an id is rejected, and a bare string is not accepted). ` +
+      `Get the id from ${listTool}.` +
+      (nullable ? " Send null on update to clear it." : ""),
+    properties: {
+      id: { type: "string", description: `${label} ID` },
+      name: { type: "string", description: "Optional name hint; not used for resolution" },
+    },
+    required: ["id"],
+  };
+}
+
+const RECURRING_INTERVALS = ["monthly", "quarterly", "semi_annual", "annual"];
+
+/** Line-item fields shared by create (array body entry) and patch (object body). */
+function lineItemProps(mode: "create" | "patch") {
+  const patch = mode === "patch";
+  return {
+    name: { type: "string", description: "Line item display name (max 100 characters)" },
+    description: { type: "string", description: "Line item description (HTML)" },
+    category: entityRefProp("Category", false, "scalepad_quoter_categories_list"),
+    code: { type: "string", description: "SKU-style code (max 50 characters)" },
+    sku: { type: "string", description: "Supplier SKU (max 50 characters)" },
+    manufacturer: entityRefProp("Manufacturer", true, "scalepad_quoter_manufacturers_list"),
+    supplier: entityRefProp("Supplier", true, "scalepad_quoter_suppliers_list"),
+    quantity_decimal: {
+      type: "string",
+      description: 'Quantity as a decimal string greater than zero, e.g. "3.0000" or "2.5"',
+    },
+    unit_price_decimal: {
+      type: "string",
+      description: 'Per-unit price as a non-negative decimal string, e.g. "750.00"',
+    },
+    unit_cost_decimal: {
+      type: patch ? ["string", "null"] : "string",
+      description:
+        'Per-unit cost as a non-negative decimal string. Optional; omit for lines without a cost.' +
+        (patch ? " Send null to clear." : ""),
+    },
+    taxable: {
+      type: "boolean",
+      description: "Whether the line participates in the quote's tax calculation",
+    },
+    discount: {
+      type: patch ? ["object", "null"] : "object",
+      description:
+        'Line discount as an object, e.g. { "input_type": "amount", "input_decimal": "100.00" }. ' +
+        "input_type is 'amount' (absolute, not above the line subtotal) or 'percentage' (0-100). Omit for no discount." +
+        (patch ? " Send null to clear." : ""),
+      properties: {
+        input_type: { type: "string", enum: ["amount", "percentage"], description: "How input_decimal is interpreted" },
+        input_decimal: { type: "string", description: "Non-negative decimal string" },
+      },
+      required: ["input_type", "input_decimal"],
+    },
+    recurring_interval: {
+      type: ["string", "null"],
+      enum: [...RECURRING_INTERVALS, null],
+      description:
+        "Recurring billing interval: monthly, quarterly, semi_annual or annual. Omit or send null for a one-time line. " +
+        "A quote bills every recurring line at one interval: the first recurring line sets it and later lines must match.",
+    },
+  };
+}
+
+/** Address object accepted by the contact create/update endpoints. */
+function addressProp(label: string, requiredOnCreate: boolean) {
+  return {
+    type: "object",
+    description:
+      `${label} as an object, e.g. { "address_line_1": "1 Main St", "city": "Austin", "state_prov_code": "TX", "postal_code": "78701", "country_code": "US" }. ` +
+      (requiredOnCreate ? "country_code (ISO-3166-1 alpha-2) is required." : "All fields are optional on update."),
+    properties: {
+      address_line_1: { type: "string", description: "Primary street address" },
+      address_line_2: { type: "string", description: "Secondary street address (apartment, suite, ...)" },
+      city: { type: "string", description: "City" },
+      state_prov_code: { type: "string", description: "State or province code" },
+      postal_code: { type: "string", description: "Postal or ZIP code" },
+      country_code: { type: "string", description: "ISO-3166-1 alpha-2 country code, e.g. US" },
+    },
+    ...(requiredOnCreate ? { required: ["country_code"] } : {}),
+  };
+}
+
 const TOOLS: ToolDef[] = [
   // -------------------------------------------------------------------------
   // quoterQuotes
@@ -183,14 +281,24 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_quotes_create",
       description:
-        "⚠ HIGH-IMPACT. Create a new Quoter quote (draft) for a contact from a quote template. Optional cover page, comments, currency, custom number, expiry, and internal notes. Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Create a new Quoter quote (draft) for a contact from a quote template. The contact is identified by email plus client_id (or client_name); if first_name and last_name are also given the contact is created when it does not exist. Optional cover page, comments, currency, custom number, expiry, and internal notes. Quote-building order: (1) create the quote with this tool, (2) add sections with scalepad_quoter_quotes_create_section (read each new section_id from sections[] in the response), (3) add priced line items to a section with scalepad_quoter_quotes_create_section_line_item, (4) publish only on explicit user confirmation with scalepad_quoter_quotes_publish. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Quote", false),
       inputSchema: {
         type: "object" as const,
         properties: {
           contact: {
             type: "object",
-            description: "Contact for the quote (e.g. { id } of an existing Quoter contact)",
+            description:
+              'Contact for the quote, e.g. { "email": "user@example.com", "client_id": "..." }. email is required plus client_id or client_name (client_id wins when both are given). Add first_name and last_name to create the contact if it does not exist.',
+            properties: {
+              email: { type: "string", description: "Contact email address" },
+              client_id: { type: "string", description: "Client ID (preferred)" },
+              client_name: { type: "string", description: "Client name, used only when client_id is not available (exact match)" },
+              first_name: { type: "string", description: "Contact first name" },
+              last_name: { type: "string", description: "Contact last name" },
+              organization: { type: "string", description: "Contact organization" },
+            },
+            required: ["email"],
           },
           template_id: { type: "string", description: "Quote template ID (see scalepad_quoter_quote_templates_list)" },
           comments: { type: "string", description: "Comments shown on the quote" },
@@ -233,60 +341,75 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_quotes_create_section",
       description:
-        "⚠ HIGH-IMPACT. Create a named section on a Quoter quote (sections group line items). Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Add one or more named sections to a draft Quoter quote (sections group line items). Pass name for a single section, or sections for several in one call. The response is the full quote: read each new section's section_id from sections[] (its line_items is null until items are added). Then add items with scalepad_quoter_quotes_create_section_line_item. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Quote Section", false),
       inputSchema: {
         type: "object" as const,
         properties: {
-          quote_id: { type: "string", description: "Quote ID" },
-          name: { type: "string", description: "Section name" },
+          quote_id: { type: "string", description: "Quote ID (must be a draft quote)" },
+          name: { type: "string", description: "Name of a single section to add (max 200 characters); shorthand for sections: [{ name }]" },
+          sections: {
+            type: "array",
+            description: "Several sections to add in one call, in order",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string", description: "Section name (max 200 characters)" },
+              },
+            },
+          },
         },
-        required: ["quote_id", "name"],
+        required: ["quote_id"],
       },
     },
-    invoke: (client, args) =>
-      client.quoterQuotes.createSection(
-        args.quote_id as string,
-        bodyExcept(args, ["quote_id"]) as never
-      ),
+    invoke: (client, args) => {
+      if (args.name !== undefined && args.sections !== undefined) {
+        throw new Error("Provide either name or sections, not both.");
+      }
+      let sections: unknown[];
+      if (Array.isArray(args.sections)) {
+        sections = args.sections;
+      } else if (args.name !== undefined) {
+        sections = [{ name: args.name }];
+      } else {
+        throw new Error("Provide name (one section) or sections (a list of { name }).");
+      }
+      if (sections.length === 0) {
+        throw new Error("sections must contain at least one section.");
+      }
+      // POST /v1/quotes/{quote_id}/sections takes an ARRAY body.
+      return client.quoterQuotes.createSection(args.quote_id as string, sections as never);
+    },
   },
   {
     tool: {
       name: "scalepad_quoter_quotes_create_section_line_item",
       description:
-        "⚠ HIGH-IMPACT. Create a line item inside a specific section of a Quoter quote (name, quantity, pricing, discount, recurring interval, SKU/code, manufacturer, supplier). Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Add a priced line item to a section of a draft Quoter quote (POST /v1/quotes/{quote_id}/sections/{section_id}/line-items). Required: name, category ({ id }), quantity_decimal and unit_price_decimal (decimal strings). Get the section_id from scalepad_quoter_quotes_create_section (or scalepad_quoter_quotes_get) and category/manufacturer/supplier IDs from the scalepad_quoter_categories_list / manufacturers_list / suppliers_list tools. The response is the full quote with recomputed totals. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Quote Section Line Item", false),
       inputSchema: {
         type: "object" as const,
         properties: {
-          quote_id: { type: "string", description: "Quote ID" },
+          quote_id: { type: "string", description: "Quote ID (must be a draft quote)" },
           section_id: { type: "string", description: "Quote section ID" },
-          name: { type: "string", description: "Line item name" },
-          description: { type: "string", description: "Line item description" },
-          category: { type: "string", description: "Item category" },
-          code: { type: "string", description: "Item code" },
-          sku: { type: "string", description: "SKU" },
-          manufacturer: { type: "string", description: "Manufacturer name" },
-          supplier: { type: "string", description: "Supplier name" },
-          quantity_decimal: { type: "string", description: "Quantity (decimal, as a string)" },
-          discount: { type: "string", description: "Discount amount or percentage" },
-          recurring_interval: { type: "string", description: "Recurring interval (e.g. monthly, yearly); omit for one-time" },
+          ...lineItemProps("create"),
         },
-        required: ["quote_id", "section_id", "name"],
+        required: ["quote_id", "section_id", "name", "category", "quantity_decimal", "unit_price_decimal"],
       },
     },
     invoke: (client, args) =>
+      // The endpoint takes an ARRAY body; this tool adds one line item per call.
       client.quoterQuotes.createSectionLineItem(
         args.quote_id as string,
         args.section_id as string,
-        bodyExcept(args, ["quote_id", "section_id"]) as never
+        [bodyExcept(args, ["quote_id", "section_id"])] as never
       ),
   },
   {
     tool: {
       name: "scalepad_quoter_quotes_update_line_item",
       description:
-        "⚠ HIGH-IMPACT. Partially update a line item within a section of a Quoter quote. Only the provided fields change. Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Partially update a line item within a section of a draft Quoter quote. Only the provided fields change; category, manufacturer and supplier are { id } objects, quantities and prices are decimal strings, and manufacturer/supplier/discount/unit_cost_decimal/recurring_interval accept null to clear. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Patch Quote Line Item", true),
       inputSchema: {
         type: "object" as const,
@@ -294,16 +417,7 @@ const TOOLS: ToolDef[] = [
           quote_id: { type: "string", description: "Quote ID" },
           section_id: { type: "string", description: "Quote section ID" },
           line_item_id: { type: "string", description: "Line item ID" },
-          name: { type: "string", description: "Line item name" },
-          description: { type: "string", description: "Line item description" },
-          category: { type: "string", description: "Item category" },
-          code: { type: "string", description: "Item code" },
-          sku: { type: "string", description: "SKU" },
-          manufacturer: { type: "string", description: "Manufacturer name" },
-          supplier: { type: "string", description: "Supplier name" },
-          quantity_decimal: { type: "string", description: "Quantity (decimal, as a string)" },
-          discount: { type: "string", description: "Discount amount or percentage" },
-          recurring_interval: { type: "string", description: "Recurring interval (e.g. monthly, yearly); omit for one-time" },
+          ...lineItemProps("patch"),
         },
         required: ["quote_id", "section_id", "line_item_id"],
       },
@@ -320,26 +434,24 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_line_items_create",
       description:
-        "⚠ HIGH-IMPACT. Create a line item on a Quoter quote (top-level /v1/line-items endpoint; the quote is addressed by quote_id in the body). Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. DEPRECATED alias of scalepad_quoter_quotes_create_section_line_item; prefer that tool. ScalePad deprecated the top-level POST /v1/line-items endpoint (it stops working 2027-10-31 and cannot place an item in a section), so this tool now adds the line item to the given section of the quote through POST /v1/quotes/{quote_id}/sections/{section_id}/line-items. Required: quote_id, section_id, name, category ({ id }), quantity_decimal, unit_price_decimal. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Line Item", false),
       inputSchema: {
         type: "object" as const,
         properties: {
-          quote_id: { type: "string", description: "Quote ID the line item belongs to" },
-          name: { type: "string", description: "Line item name" },
-          quantity: { type: "number", description: "Quantity" },
-          category: { type: "string", description: "Item category" },
-          description: { type: "string", description: "Line item description" },
-          manufacturer: { type: "string", description: "Manufacturer name" },
-          part_number: { type: "string", description: "Manufacturer part number" },
-          recurring: { type: "boolean", description: "Whether the line item is recurring" },
-          supplier: { type: "string", description: "Supplier name" },
-          supplier_sku: { type: "string", description: "Supplier SKU" },
+          quote_id: { type: "string", description: "Quote ID (must be a draft quote)" },
+          section_id: { type: "string", description: "Quote section ID the line item is placed in" },
+          ...lineItemProps("create"),
         },
-        required: ["quote_id", "name"],
+        required: ["quote_id", "section_id", "name", "category", "quantity_decimal", "unit_price_decimal"],
       },
     },
-    invoke: (client, args) => client.quoterQuotes.createLineItem(bodyExcept(args, []) as never),
+    invoke: (client, args) =>
+      client.quoterQuotes.createSectionLineItem(
+        args.quote_id as string,
+        args.section_id as string,
+        [bodyExcept(args, ["quote_id", "section_id"])] as never
+      ),
   },
   {
     tool: {
@@ -1249,7 +1361,7 @@ const TOOLS: ToolDef[] = [
   {
     tool: {
       name: "scalepad_quoter_contacts_list",
-      description: `List Quoter contacts. ${PAGINATION_NOTE} Filterable by name, email, billing email, phone, organization, address fields, client, and creation timestamp.`,
+      description: `List Quoter contacts. ${PAGINATION_NOTE} Filterable by name, email, billing email, phone, organization, address fields, client, and creation timestamp. Filter values use the API's operator:value syntax (e.g. eq:user@example.com). The list can return id: null for contacts not yet linked to a ScalePad contact; scalepad_quoter_contacts_get backfills the id. To find an existing billing contact use filter_billing_email plus filter_client_id; to start a quote you do not need a contact id (scalepad_quoter_quotes_create takes contact.email + client_id).`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -1300,7 +1412,7 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_contacts_create",
       description:
-        "⚠ HIGH-IMPACT. Create a Quoter contact with billing and/or shipping details; optionally linked to a client. At minimum provide billing name/email details. Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Create a Quoter contact with billing and optional shipping details, optionally linked to a client. Required: billing_first_name, billing_last_name, billing_email, billing_organization and billing_address (an object with country_code). A contact with the same billing_email and client must not already exist (look it up first with scalepad_quoter_contacts_list using filter_billing_email and filter_client_id). Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Contact", false),
       inputSchema: {
         type: "object" as const,
@@ -1309,16 +1421,32 @@ const TOOLS: ToolDef[] = [
           billing_last_name: { type: "string", description: "Billing last name" },
           billing_email: { type: "string", description: "Billing email" },
           billing_organization: { type: "string", description: "Billing organization" },
-          billing_address: { type: "string", description: "Billing address" },
+          billing_address: addressProp("Billing address", true),
           billing_work_phone: { type: "string", description: "Billing work phone" },
           billing_mobile_phone: { type: "string", description: "Billing mobile phone" },
           client: {
             type: "object",
-            description: "Client to link the contact to (e.g. { id })",
+            description: 'Client to link the contact to, e.g. { "id": "..." }',
+            properties: { id: { type: "string", description: "Client ID" } },
+            required: ["id"],
           },
+          shipping_first_name: { type: "string", description: "Shipping first name" },
+          shipping_last_name: { type: "string", description: "Shipping last name" },
+          shipping_organization: { type: "string", description: "Shipping organization" },
+          shipping_label: { type: "string", description: "Label for the shipping address" },
           shipping_email: { type: "string", description: "Shipping email" },
-          shipping_address: { type: "string", description: "Shipping address" },
+          shipping_phone: { type: "string", description: "Shipping phone" },
+          shipping_address: addressProp("Shipping address", true),
+          title: { type: "string", description: "Job title" },
+          website: { type: "string", description: "Website URL" },
         },
+        required: [
+          "billing_first_name",
+          "billing_last_name",
+          "billing_email",
+          "billing_organization",
+          "billing_address",
+        ],
       },
     },
     invoke: (client, args) => client.quoterContacts.create(bodyExcept(args, []) as never),
@@ -1326,7 +1454,7 @@ const TOOLS: ToolDef[] = [
   {
     tool: {
       name: "scalepad_quoter_contacts_get",
-      description: "Fetch a single Quoter contact by ID.",
+      description: "Fetch a single Quoter contact by ID. Unlike the list endpoint this does a remote lookup and backfills the contact's id when it was not yet linked.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -1341,7 +1469,7 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_contacts_update",
       description:
-        "⚠ HIGH-IMPACT. Update a Quoter contact's billing and/or shipping details. Only the provided fields change. Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Update a Quoter contact's billing and/or shipping details. Only the provided fields change; addresses are objects (see the address fields). Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Update Contact", true),
       inputSchema: {
         type: "object" as const,
@@ -1351,12 +1479,15 @@ const TOOLS: ToolDef[] = [
           billing_last_name: { type: "string", description: "Billing last name" },
           billing_email: { type: "string", description: "Billing email" },
           billing_organization: { type: "string", description: "Billing organization" },
-          billing_address: { type: "string", description: "Billing address" },
+          billing_address: addressProp("Billing address", false),
           billing_work_phone: { type: "string", description: "Billing work phone" },
           billing_mobile_phone: { type: "string", description: "Billing mobile phone" },
           shipping_first_name: { type: "string", description: "Shipping first name" },
+          shipping_last_name: { type: "string", description: "Shipping last name" },
+          shipping_organization: { type: "string", description: "Shipping organization" },
+          shipping_label: { type: "string", description: "Label for the shipping address" },
           shipping_email: { type: "string", description: "Shipping email" },
-          shipping_address: { type: "string", description: "Shipping address" },
+          shipping_address: addressProp("Shipping address", false),
         },
         required: ["id"],
       },
