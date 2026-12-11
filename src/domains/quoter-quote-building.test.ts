@@ -234,6 +234,22 @@ describe("quoter quote building: request shapes", () => {
     ]);
   });
 
+  it("quotes_create forwards billing_address so an inline-created contact has a country", async () => {
+    const body = {
+      contact: {
+        email: "pat@example.test",
+        client_id: "client-1",
+        first_name: "Pat",
+        last_name: "Example",
+      },
+      billing_address: { country_code: "US" },
+      template_id: "tpl-1",
+    };
+    await handler.handleCall("scalepad_quoter_quotes_create", body);
+
+    expect(calls).toEqual([{ method: "POST", url: `${BASE}/v1/quotes`, body }]);
+  });
+
   it("builds a draft end to end (create, section, priced line, read back) without publishing", async () => {
     responses = [
       { id: "q-1", draft: true, sections: [] },
@@ -341,6 +357,37 @@ describe("quoter quote building: tool schemas", () => {
     expect(s.properties.contact.required).toEqual(["email"]);
     expect(tool?.description).toMatch(/client_id/);
     expect(tool?.description).toMatch(/create_section.*create_section_line_item.*publish/s);
+  });
+
+  it("quotes_create declares an optional billing_address object", () => {
+    const s = schema("scalepad_quoter_quotes_create");
+    expect(s.properties.billing_address.type).toBe("object");
+    expect(s.required).not.toContain("billing_address");
+    expect(byName.get("scalepad_quoter_quotes_create")?.description).toMatch(/billing_address with country_code/);
+  });
+
+  it("section tools tell callers to read sections[].id and pass it as section_id", () => {
+    for (const name of [
+      "scalepad_quoter_quotes_create",
+      "scalepad_quoter_quotes_create_section",
+      "scalepad_quoter_quotes_create_section_line_item",
+    ]) {
+      const desc = byName.get(name)?.description ?? "";
+      expect(desc).toMatch(/sections\[\](\.id)?/);
+      expect(desc).not.toMatch(/read each new section_id|section's section_id/);
+    }
+    expect(byName.get("scalepad_quoter_quotes_create_section")?.description).toMatch(
+      /id from sections\[\].*pass that value as section_id/
+    );
+  });
+
+  it("contacts_get does not promise a lookup from a null id", () => {
+    const desc = byName.get("scalepad_quoter_contacts_get")?.description ?? "";
+    expect(desc).toMatch(/existing contact ID/);
+    expect(desc).toMatch(/id: null/);
+    expect(byName.get("scalepad_quoter_contacts_list")?.description).toMatch(
+      /cannot look up a contact from a null id/
+    );
   });
 
   it("contacts_list explains null ids and the billing_email + client lookup", () => {

@@ -175,7 +175,7 @@ function addressProp(label: string, requiredOnCreate: boolean) {
     type: "object",
     description:
       `${label} as an object, e.g. { "address_line_1": "1 Main St", "city": "Austin", "state_prov_code": "TX", "postal_code": "78701", "country_code": "US" }. ` +
-      (requiredOnCreate ? "country_code (ISO-3166-1 alpha-2) is required." : "All fields are optional on update."),
+      (requiredOnCreate ? "country_code (ISO-3166-1 alpha-2) is required." : "All fields are optional."),
     properties: {
       address_line_1: { type: "string", description: "Primary street address" },
       address_line_2: { type: "string", description: "Secondary street address (apartment, suite, ...)" },
@@ -281,7 +281,7 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_quotes_create",
       description:
-        "⚠ HIGH-IMPACT. Create a new Quoter quote (draft) for a contact from a quote template. The contact is identified by email plus client_id (or client_name); if first_name and last_name are also given the contact is created when it does not exist. Optional cover page, comments, currency, custom number, expiry, and internal notes. Quote-building order: (1) create the quote with this tool, (2) add sections with scalepad_quoter_quotes_create_section (read each new section_id from sections[] in the response), (3) add priced line items to a section with scalepad_quoter_quotes_create_section_line_item, (4) publish only on explicit user confirmation with scalepad_quoter_quotes_publish. Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Create a new Quoter quote (draft) for a contact from a quote template. The contact is identified by email plus client_id (or client_name); if first_name and last_name are also given the contact is created when it does not exist, in which case also send billing_address with country_code (ScalePad returns 422 ERR_BILLING_ADDRESS_COUNTRY_REQUIRED when a contact has no country yet). Optional cover page, comments, currency, custom number, expiry, and internal notes. Quote-building order: (1) create the quote with this tool, (2) add sections with scalepad_quoter_quotes_create_section (read each new section's id from sections[] in the response and pass it as section_id), (3) add priced line items to a section with scalepad_quoter_quotes_create_section_line_item, (4) publish only on explicit user confirmation with scalepad_quoter_quotes_publish. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Quote", false),
       inputSchema: {
         type: "object" as const,
@@ -300,6 +300,10 @@ const TOOLS: ToolDef[] = [
             },
             required: ["email"],
           },
+          billing_address: addressProp(
+            "Billing address recorded on the quote and saved to the contact. Supply country_code whenever the contact has no country yet (for example when it is created inline from first_name and last_name)",
+            false
+          ),
           template_id: { type: "string", description: "Quote template ID (see scalepad_quoter_quote_templates_list)" },
           comments: { type: "string", description: "Comments shown on the quote" },
           cover_page_title: { type: "string", description: "Cover page title" },
@@ -341,7 +345,7 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_quotes_create_section",
       description:
-        "⚠ HIGH-IMPACT. Add one or more named sections to a draft Quoter quote (sections group line items). Pass name for a single section, or sections for several in one call. The response is the full quote: read each new section's section_id from sections[] (its line_items is null until items are added). Then add items with scalepad_quoter_quotes_create_section_line_item. Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Add one or more named sections to a draft Quoter quote (sections group line items). Pass name for a single section, or sections for several in one call. The response is the full quote: read each new section's id from sections[] (its line_items is null until items are added) and pass that value as section_id. Then add items with scalepad_quoter_quotes_create_section_line_item. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Quote Section", false),
       inputSchema: {
         type: "object" as const,
@@ -385,7 +389,7 @@ const TOOLS: ToolDef[] = [
     tool: {
       name: "scalepad_quoter_quotes_create_section_line_item",
       description:
-        "⚠ HIGH-IMPACT. Add a priced line item to a section of a draft Quoter quote (POST /v1/quotes/{quote_id}/sections/{section_id}/line-items). Required: name, category ({ id }), quantity_decimal and unit_price_decimal (decimal strings). Get the section_id from scalepad_quoter_quotes_create_section (or scalepad_quoter_quotes_get) and category/manufacturer/supplier IDs from the scalepad_quoter_categories_list / manufacturers_list / suppliers_list tools. The response is the full quote with recomputed totals. Confirm with the user before invoking.",
+        "⚠ HIGH-IMPACT. Add a priced line item to a section of a draft Quoter quote (POST /v1/quotes/{quote_id}/sections/{section_id}/line-items). Required: name, category ({ id }), quantity_decimal and unit_price_decimal (decimal strings). Get the section id (sections[].id) from the scalepad_quoter_quotes_create_section response (or scalepad_quoter_quotes_get) and pass it as section_id and category/manufacturer/supplier IDs from the scalepad_quoter_categories_list / manufacturers_list / suppliers_list tools. The response is the full quote with recomputed totals. Confirm with the user before invoking.",
       annotations: mutatingAnnotations("Create Quote Section Line Item", false),
       inputSchema: {
         type: "object" as const,
@@ -1361,7 +1365,7 @@ const TOOLS: ToolDef[] = [
   {
     tool: {
       name: "scalepad_quoter_contacts_list",
-      description: `List Quoter contacts. ${PAGINATION_NOTE} Filterable by name, email, billing email, phone, organization, address fields, client, and creation timestamp. Filter values use the API's operator:value syntax (e.g. eq:user@example.com). The list can return id: null for contacts not yet linked to a ScalePad contact; scalepad_quoter_contacts_get backfills the id. To find an existing billing contact use filter_billing_email plus filter_client_id; to start a quote you do not need a contact id (scalepad_quoter_quotes_create takes contact.email + client_id).`,
+      description: `List Quoter contacts. ${PAGINATION_NOTE} Filterable by name, email, billing email, phone, organization, address fields, client, and creation timestamp. Filter values use the API's operator:value syntax (e.g. eq:user@example.com). The list can return id: null for contacts not yet linked to a ScalePad contact. scalepad_quoter_contacts_get needs an existing id, so it cannot look up a contact from a null id: find these contacts with filter_billing_email plus filter_client_id instead. To start a quote you do not need a contact id (scalepad_quoter_quotes_create takes contact.email + client_id).`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -1454,7 +1458,7 @@ const TOOLS: ToolDef[] = [
   {
     tool: {
       name: "scalepad_quoter_contacts_get",
-      description: "Fetch a single Quoter contact by ID. Unlike the list endpoint this does a remote lookup and backfills the contact's id when it was not yet linked.",
+      description: "Fetch a single Quoter contact by an existing contact ID (not available for contacts the list returns with id: null; use scalepad_quoter_contacts_list with filter_billing_email and filter_client_id for those). If the contact is not yet linked locally, ScalePad does a remote lookup and backfills its id.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -1701,13 +1705,14 @@ async function handleCall(
     };
   }
 
-  // Destructive default: ask for confirmation; a null answer (client without
-  // elicitation support) proceeds with the original behavior.
+  // Destructive default: ask for confirmation. An explicit decline or cancel
+  // (false) stops the call; a null answer (client without elicitation
+  // support, or an elicitation error) proceeds with the original behavior.
   if (def.tool.annotations?.destructiveHint) {
     let confirmed: boolean | null = null;
     try {
       confirmed = await elicitConfirmation(
-        `${String(def.tool.annotations.title ?? toolName)} modifies Quoter data. Proceed?`
+        `${String(def.tool.annotations.title ?? toolName)}${typeof args.quote_id === "string" ? ` (quote ${args.quote_id})` : ""} modifies Quoter data. Proceed?`
       );
     } catch {
       confirmed = null;

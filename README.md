@@ -27,10 +27,10 @@ All tools are callable at any time; `scalepad_navigate` simply summarizes a doma
 
 Quotes are built in four steps, matching the [Quoter v1 API](https://developer.scalepad.com/reference/createquote):
 
-1. `scalepad_quoter_quotes_create` creates a draft from a template. The `contact` is `{ "email": "...", "client_id": "..." }` (or `client_name`); add `first_name` and `last_name` to create the contact when it does not exist.
-2. `scalepad_quoter_quotes_create_section` adds sections to the draft. Pass `name` for one section or `sections: [{ "name": "..." }, ...]` for several (the API takes an array). Read each new `section_id` from `sections[]` in the response.
+1. `scalepad_quoter_quotes_create` creates a draft from a template. The `contact` is `{ "email": "...", "client_id": "..." }` (or `client_name`); add `first_name` and `last_name` to create the contact when it does not exist, and send `billing_address` with a `country_code` too (ScalePad answers 422 when the contact has no country yet).
+2. `scalepad_quoter_quotes_create_section` adds sections to the draft. Pass `name` for one section or `sections: [{ "name": "..." }, ...]` for several (the API takes an array). Read each new `id` from `sections[]` in the response and pass it as `section_id`.
 3. `scalepad_quoter_quotes_create_section_line_item` adds a line item to a section (`POST /v1/quotes/{quote_id}/sections/{section_id}/line-items`).
-4. `scalepad_quoter_quotes_publish` publishes the quote. It is irreversible, so only do it on explicit confirmation.
+4. `scalepad_quoter_quotes_publish` publishes the quote. It is irreversible, so only do it on explicit confirmation. Clients that support elicitation are asked to confirm, and declining or cancelling stops the call.
 
 Line items require `name`, `category`, `quantity_decimal` and `unit_price_decimal`:
 
@@ -44,7 +44,7 @@ Line items require `name`, `category`, `quantity_decimal` and `unit_price_decima
 
 `scalepad_quoter_quotes_update_line_item` takes the same fields and changes only the ones you send. `scalepad_quoter_line_items_create` is a deprecated alias of the section tool (ScalePad deprecated the top-level `POST /v1/line-items` and it stops working on 2027-10-31), so it now needs a `section_id`.
 
-`scalepad_quoter_contacts_create` requires `billing_first_name`, `billing_last_name`, `billing_email`, `billing_organization` and `billing_address`. Addresses are objects (`address_line_1`, `address_line_2`, `city`, `state_prov_code`, `postal_code`, and a required ISO-3166-1 alpha-2 `country_code`). `scalepad_quoter_contacts_list` can return `id: null` for contacts not yet linked to a ScalePad contact; `scalepad_quoter_contacts_get` fills the id in.
+`scalepad_quoter_contacts_create` requires `billing_first_name`, `billing_last_name`, `billing_email`, `billing_organization` and `billing_address`. Addresses are objects (`address_line_1`, `address_line_2`, `city`, `state_prov_code`, `postal_code`, and a required ISO-3166-1 alpha-2 `country_code`). `scalepad_quoter_contacts_list` can return `id: null` for contacts not yet linked to a ScalePad contact. `scalepad_quoter_contacts_get` requires an existing `id`, so it cannot look up these contacts from a null id; find them with `filter_billing_email` and `filter_client_id` instead. Quoting does not need the id, because `scalepad_quoter_quotes_create` takes `contact.email` plus `client_id`.
 
 ## Credentials
 
