@@ -84,7 +84,8 @@ export async function elicitText(
 }
 
 /**
- * Ask the user to confirm an action.
+ * Ask the user to confirm an action. Resolves true/false for an answer or an
+ * explicit decline/cancel, and null when the client cannot elicit (or errors).
  */
 export async function elicitConfirmation(
   message: string
@@ -110,6 +111,11 @@ export async function elicitConfirmation(
 
     if (result.action === "accept" && result.content) {
       return result.content.confirm as boolean;
+    }
+    // An explicit decline or cancel is a "no", not an absent answer; callers
+    // proceed only on null (client without elicitation support).
+    if (result.action === "decline" || result.action === "cancel") {
+      return false;
     }
     return null;
   } catch {
